@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Laboratorio Heitz–Neyret</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="css/styles.css?v=2">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p class="eyebrow">Computación Gráfica · Heitz &amp; Neyret, HPG 2018</p>
+    <h1>Blending que preserva el histograma</h1>
+    <p class="lede">Síntesis de texturas estocásticas en tiempo real: cada píxel mezcla tres parches desplazados de la entrada, en espacio gaussiano, y vuelve al color original con una LUT.</p>
+  </header>
+
+  <main class="layout">
+    <section class="stage" aria-label="Render">
+      <div class="viewport" id="vp">
+        <canvas id="view" aria-label="Textura sintetizada"></canvas>
+        <div class="labels single" id="labels">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <div class="nogl" id="nogl" hidden>Este navegador no tiene WebGL2, que la demo necesita.</div>
+      </div>
+      <div class="formula">
+        <p class="desc" id="desc"></p>
+        <code id="formula"></code>
+      </div>
+    </section>
+
+    <aside class="controls" aria-label="Controles">
+      <div class="group" id="texGroup">
+        <h2>Textura de entrada</h2>
+        <div class="swatches" id="swatches"></div>
+        <input type="file" id="file" accept="image/*" hidden>
+      </div>
+
+      <div class="group">
+        <h2>Vista</h2>
+        <div class="seg three">
+          <label><input type="radio" name="view" id="view-single" value="single" checked><span>Un método</span></label>
+          <label><input type="radio" name="view" id="view-compare" value="compare"><span>Comparar 4</span></label>
+          <label><input type="radio" name="view" id="view-mix" value="mix"><span>Mezclar 2</span></label>
+        </div>
+      </div>
+
+      <div class="group" id="mixGroup" hidden>
+        <h2>Mezcla de dos texturas</h2>
+        <div class="pair">
+          <label class="field" for="mixA">Textura A<select id="mixA"></select></label>
+          <label class="field" for="mixB">Textura B<select id="mixB"></select></label>
+        </div>
+        <div class="slider">
+          <div class="row"><label for="mixP" id="mixPLabel">Proporción de B</label><output id="mixPOut"></output></div>
+          <input type="range" id="mixP" min="0" max="1" step="0.01" value="0.5">
+          <p class="hint" id="mixPHint">Cobertura aproximada de B con la máscara orgánica. En 0 es todo A; en 1, todo B.</p>
+        </div>
+        <div class="slider">
+          <div class="row"><label for="mixSharp">Ancho de la transición</label><output id="mixSharpOut"></output></div>
+          <input type="range" id="mixSharp" min="0.02" max="0.5" step="0.01" value="0.25">
+        </div>
+        <label class="check"><input type="checkbox" id="mixGrad"> Gradiente de A a B en la pantalla</label>
+        <div class="seg mix-methods">
+          <label><input type="radio" name="mixMethod" id="mixMethod-0" value="0"><span>Por vértice (primer intento)</span></label>
+          <label><input type="radio" name="mixMethod" id="mixMethod-2" value="2" checked><span>Máscara orgánica (mejora)</span></label>
+          <label><input type="radio" name="mixMethod" id="mixMethod-1" value="1"><span>Dos salidas + lerp (misma máscara)</span></label>
+        </div>
+        <p class="hint">La máscara orgánica no sigue los triángulos. Con la grilla visible, solo el primer intento marca los vértices A en celeste y los B en naranja.</p>
+      </div>
+
+      <fieldset class="group" id="modes">
+        <h2>Método</h2>
+        <div class="seg" id="modeSeg"></div>
+      </fieldset>
+
+      <div class="group">
+        <h2>Parámetros</h2>
+        <div class="slider">
+          <div class="row"><label for="zoom">Escala</label><output id="zoomOut"></output></div>
+          <input type="range" id="zoom" min="1" max="16" step="0.5" value="4">
+        </div>
+        <div class="slider">
+          <div class="row"><label for="grid">Densidad de la grilla</label><output id="gridOut"></output></div>
+          <input type="range" id="grid" min="1" max="10" step="0.01" value="3.464">
+          <p class="hint">Por defecto 2√3 ≈ 3,46, el valor de la implementación posterior de los autores. Menos densidad, triángulos más grandes.</p>
+        </div>
+        <label class="check"><input type="checkbox" id="showGrid"> Mostrar grilla triangular</label>
+        <label class="check"><input type="checkbox" id="pca" checked> Decorrelar color (PCA)</label>
+        <label class="check"><input type="checkbox" id="anim"> Desplazar la cámara</label>
+        <div><button class="btn" id="reseed" type="button">Nueva semilla de offsets</button></div>
+      </div>
+    </aside>
+  </main>
+
+  <section class="pipeline" aria-label="Precómputo y resultado">
+    <figure>
+      <img id="imgIn" alt="Textura de entrada">
+      <figcaption><b id="cap1">Entrada</b><span id="inSize"></span></figcaption>
+    </figure>
+    <figure>
+      <img id="imgT" alt="Entrada gaussianizada">
+      <canvas class="lutstrip" id="lutStrip" width="512" height="1" aria-label="LUT inversa"></canvas>
+      <figcaption><b id="cap2">T y T⁻¹</b><span id="cap2t">Entrada gaussianizada (μ = ½, σ = ⅙) y la LUT inversa que devuelve cada valor a su color.</span></figcaption>
+    </figure>
+    <figure class="hist">
+      <div class="histbox"><canvas id="hist" aria-label="Histograma de luminancia"></canvas></div>
+      <ul class="legend" id="legend"></ul>
+      <figcaption><b>Histograma de luminancia</b>Entrada contra lo que se ve en el render. σ es el desvío estándar: si baja, la textura perdió contraste.</figcaption>
+    </figure>
+  </section>
+
+  <section class="notes" aria-label="Limitaciones">
+    <p><b>Gaussianización más simple que la del paper.</b> El paper calcula T con transporte óptimo en 3D y una LUT 3D de 32³. Acá se usa la alternativa que el paper menciona en la sección 2: PCA del color y una ecualización por canal, con tres LUT 1D.</p>
+    <p><b>Sin filtrado a distancia.</b> Los mipmaps de T promedian valores gaussianos y la LUT no conmuta con ese filtro, así que de lejos (escala alta) la textura pierde contraste. El paper no lo trata; un trabajo posterior (Deliot y Heitz, 2019) usa una LUT por nivel de mip.</p>
+    <p><b>Mezcla de dos texturas.</b> Para comparar A y B sus T se calculan sobre una base PCA común, así los canales gaussianos significan lo mismo en las dos. La nueva variante usa una máscara continua independiente de la grilla y normaliza la varianza al combinar las seis muestras gaussianas. Interpolar las funciones cuantil canal por canal equivale a interpolar los histogramas por transporte óptimo en 1D; en la zona de transición no existe un único histograma objetivo.</p>
+    <p><b>Costuras de las entradas.</b> Las muestras incluidas no son periódicas. La demo las repite reflejadas para evitar saltos rectos de color; una textura realmente repetible es mejor entrada para evaluar el método.</p>
+    <p><b>Solo texturas estocásticas.</b> Con estructura definida, como los ladrillos, la mezcla rompe las juntas. Es una buena diapositiva de limitaciones.</p>
+  </section>
+</div>
+
+<script type="module" src="js/main.js?v=5"></script>
+</body>
+</html>
